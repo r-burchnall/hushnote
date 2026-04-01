@@ -19,12 +19,18 @@ except ImportError:
     sys.exit(1)
 
 
+def emit_progress(stage: str, percent: int, message: str):
+    """Emit a structured progress line to stderr."""
+    print(f"PROGRESS:{stage}:{percent}:{message}", file=sys.stderr, flush=True)
+
+
 def transcribe_audio(
     audio_file: str,
     model_size: str = "base",
     device: str = "auto",
     language: str = None,
-    output_format: str = "txt"
+    output_format: str = "txt",
+    progress: bool = False
 ) -> dict:
     """
     Transcribe an audio file using openai-whisper
@@ -35,6 +41,7 @@ def transcribe_audio(
         device: Device to use (cpu, cuda, auto)
         language: Language code (None for auto-detect)
         output_format: Output format (txt, json, srt, vtt)
+        progress: Emit structured PROGRESS: lines to stderr
 
     Returns:
         dict with transcription results
@@ -44,8 +51,12 @@ def transcribe_audio(
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
     print(f"Loading Whisper model: {model_size} on {device}", file=sys.stderr)
+    if progress:
+        emit_progress("transcribe", 0, f"Loading Whisper model ({model_size}) on {device}")
     model = whisper.load_model(model_size, device=device)
 
+    if progress:
+        emit_progress("transcribe", 5, "Model loaded, starting transcription")
     print(f"Transcribing: {audio_file}", file=sys.stderr)
     result = model.transcribe(
         audio_file,
@@ -57,12 +68,19 @@ def transcribe_audio(
 
     # Reformat segments to match our expected format
     all_segments = []
-    for segment in result["segments"]:
+    total = len(result["segments"])
+    for i, segment in enumerate(result["segments"]):
         all_segments.append({
             "start": segment["start"],
             "end": segment["end"],
             "text": segment["text"].strip()
         })
+        if progress and total > 0:
+            pct = 10 + int((i + 1) / total * 85)
+            emit_progress("transcribe", pct, f"Processing segment {i + 1}/{total}")
+
+    if progress:
+        emit_progress("transcribe", 100, f"Transcription complete \u2014 {total} segments")
 
     return {
         "language": result["language"],
@@ -126,6 +144,8 @@ def main():
                        help="Output format (default: txt)")
     parser.add_argument("-o", "--output",
                        help="Output file (default: audio_file.txt)")
+    parser.add_argument("--progress", action="store_true",
+                       help="Emit structured progress lines to stderr")
 
     args = parser.parse_args()
 
@@ -148,7 +168,8 @@ def main():
             model_size=args.model,
             device=args.device,
             language=args.language,
-            output_format=args.format
+            output_format=args.format,
+            progress=args.progress
         )
 
         # Save results
