@@ -19,12 +19,18 @@ except ImportError:
     sys.exit(1)
 
 
+def emit_progress(stage: str, percent: int, message: str):
+    """Emit a structured progress line to stderr."""
+    print(f"PROGRESS:{stage}:{percent}:{message}", file=sys.stderr, flush=True)
+
+
 def diarize_audio(
     audio_file: str,
     num_speakers: int = None,
     min_speakers: int = None,
     max_speakers: int = None,
-    hf_token: str = None
+    hf_token: str = None,
+    progress: bool = False
 ) -> dict:
     """
     Perform speaker diarization on an audio file
@@ -35,11 +41,14 @@ def diarize_audio(
         min_speakers: Minimum number of speakers (optional)
         max_speakers: Maximum number of speakers (optional)
         hf_token: HuggingFace API token for model access
+        progress: Emit structured progress lines to stderr
 
     Returns:
         dict with diarization results
     """
     print(f"Loading diarization model...", file=sys.stderr)
+    if progress:
+        emit_progress("diarize", 0, "Loading diarization model")
 
     try:
         pipeline = Pipeline.from_pretrained(
@@ -55,6 +64,9 @@ def diarize_audio(
         print("4. Set HF_TOKEN environment variable or use --hf-token flag", file=sys.stderr)
         sys.exit(1)
 
+    if progress:
+        emit_progress("diarize", 10, "Model loaded, loading audio")
+
     print(f"Analyzing speakers in: {audio_file}", file=sys.stderr)
 
     # Build diarization parameters
@@ -66,8 +78,23 @@ def diarize_audio(
     if max_speakers is not None:
         params["max_speakers"] = max_speakers
 
+    # Load audio as waveform to avoid torchcodec dependency
+    import soundfile
+    import torch
+    data, sample_rate = soundfile.read(audio_file)
+    waveform = torch.from_numpy(data).float().unsqueeze(0)
+    audio_input = {"waveform": waveform, "sample_rate": sample_rate}
+
+    if progress:
+        emit_progress("diarize", 15, "Audio loaded, analyzing speakers")
+        def progress_hook(step_name, step_index, num_steps, file=None, **kwargs):
+            if num_steps > 0:
+                pct = 15 + int((step_index + 1) / num_steps * 75)
+                emit_progress("diarize", pct, f"{step_name} (step {step_index+1}/{num_steps})")
+        params["hook"] = progress_hook
+
     # Run diarization
-    diarization_output = pipeline(audio_file, **params)
+    diarization_output = pipeline(audio_input, **params)
 
     # Process results
     segments = []
@@ -112,6 +139,9 @@ def diarize_audio(
         "source": "local_diarization"
     }
 
+    if progress:
+        emit_progress("diarize", 100, f"Detected {len(speaker_stats)} speaker(s), {len(segments)} segments")
+
     print(f"\nDiarization complete!", file=sys.stderr)
     print(f"Detected {len(speaker_stats)} speaker(s)", file=sys.stderr)
     print(f"Total segments: {len(segments)}", file=sys.stderr)
@@ -144,6 +174,8 @@ def main():
                        help="Output file (default: audio_file_speakers.json)")
     parser.add_argument("--hf-token",
                        help="HuggingFace API token (or set HF_TOKEN env var)")
+    parser.add_argument("--progress", action="store_true",
+                       help="Emit structured progress lines to stderr")
 
     args = parser.parse_args()
 
@@ -176,7 +208,8 @@ def main():
             num_speakers=args.speakers,
             min_speakers=args.min_speakers,
             max_speakers=args.max_speakers,
-            hf_token=hf_token
+            hf_token=hf_token,
+            progress=args.progress
         )
 
         # Save results
