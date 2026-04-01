@@ -18,6 +18,11 @@ except ImportError:
     sys.exit(1)
 
 
+def emit_progress(stage: str, percent: int, message: str):
+    """Emit a structured progress line to stderr."""
+    print(f"PROGRESS:{stage}:{percent}:{message}", file=sys.stderr, flush=True)
+
+
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 SUMMARY_PROMPT = """You are an AI assistant that creates concise meeting summaries. Analyze the following meeting transcription and provide:
@@ -44,7 +49,13 @@ Transcription:
 Format as a markdown checklist with details."""
 
 
-def query_ollama(prompt: str, model: str = "llama3.1:8b", ollama_url: str = DEFAULT_OLLAMA_URL) -> str:
+def query_ollama(
+    prompt: str,
+    model: str = "llama3.1:8b",
+    ollama_url: str = DEFAULT_OLLAMA_URL,
+    progress: bool = False,
+    progress_label: str = "Generating"
+) -> str:
     """
     Query Ollama API for text generation
 
@@ -52,22 +63,52 @@ def query_ollama(prompt: str, model: str = "llama3.1:8b", ollama_url: str = DEFA
         prompt: The prompt to send
         model: Model name to use
         ollama_url: Ollama API URL
+        progress: Whether to emit structured progress lines to stderr
+        progress_label: Label to use in progress messages
 
     Returns:
         Generated text response
     """
     try:
-        response = requests.post(
-            f"{ollama_url}/api/generate",
-            json={
-                "model": model,
-                "prompt": prompt,
-                "stream": False
-            },
-            timeout=300  # 5 minute timeout
-        )
-        response.raise_for_status()
-        return response.json()["response"]
+        if progress:
+            response = requests.post(
+                f"{ollama_url}/api/generate",
+                json={
+                    "model": model,
+                    "prompt": prompt,
+                    "stream": True
+                },
+                stream=True,
+                timeout=300  # 5 minute timeout
+            )
+            response.raise_for_status()
+            tokens = []
+            token_count = 0
+            for line in response.iter_lines():
+                if not line:
+                    continue
+                chunk = json.loads(line)
+                if "response" in chunk:
+                    tokens.append(chunk["response"])
+                    token_count += 1
+                    if token_count % 20 == 0:
+                        percent = min(90, 10 + token_count // 2)
+                        emit_progress("summarize", percent, progress_label)
+                if chunk.get("done"):
+                    break
+            return "".join(tokens)
+        else:
+            response = requests.post(
+                f"{ollama_url}/api/generate",
+                json={
+                    "model": model,
+                    "prompt": prompt,
+                    "stream": False
+                },
+                timeout=300  # 5 minute timeout
+            )
+            response.raise_for_status()
+            return response.json()["response"]
     except requests.exceptions.RequestException as e:
         print(f"Error querying Ollama: {e}", file=sys.stderr)
         sys.exit(1)
@@ -92,7 +133,8 @@ def summarize_meeting(
     transcription: str,
     model: str,
     ollama_url: str,
-    include_action_items: bool = True
+    include_action_items: bool = True,
+    progress: bool = False
 ) -> dict:
     """
     Generate meeting summary and action items
@@ -102,31 +144,43 @@ def summarize_meeting(
         model: Ollama model name
         ollama_url: Ollama API URL
         include_action_items: Whether to extract action items separately
+        progress: Whether to emit structured progress lines to stderr
 
     Returns:
         dict with summary and action items
     """
+    if progress:
+        emit_progress("summarize", 0, f"Connecting to Ollama ({model})")
+        emit_progress("summarize", 5, "Generating summary")
     print(f"Generating meeting summary using {model}...", file=sys.stderr)
 
     # Generate main summary
     summary = query_ollama(
         SUMMARY_PROMPT.format(transcription=transcription),
         model=model,
-        ollama_url=ollama_url
+        ollama_url=ollama_url,
+        progress=progress,
+        progress_label="Generating summary"
     )
 
     result = {"summary": summary}
 
     # Extract action items if requested
     if include_action_items:
+        if progress:
+            emit_progress("summarize", 60, "Extracting action items")
         print("Extracting action items...", file=sys.stderr)
         action_items = query_ollama(
             ACTION_ITEMS_PROMPT.format(transcription=transcription),
             model=model,
-            ollama_url=ollama_url
+            ollama_url=ollama_url,
+            progress=progress,
+            progress_label="Extracting action items"
         )
         result["action_items"] = action_items
 
+    if progress:
+        emit_progress("summarize", 100, "Summarization complete")
     return result
 
 
@@ -164,6 +218,8 @@ def main():
                        help="Output file (default: transcription_file_summary.md)")
     parser.add_argument("--no-action-items", action="store_true",
                        help="Skip action items extraction")
+    parser.add_argument("--progress", action="store_true",
+                       help="Emit structured progress lines to stderr")
 
     args = parser.parse_args()
 
@@ -188,7 +244,8 @@ def main():
             transcription,
             model=args.model,
             ollama_url=args.ollama_url,
-            include_action_items=not args.no_action_items
+            include_action_items=not args.no_action_items,
+            progress=args.progress
         )
 
         # Save results
