@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
 # Load config file if it exists
 CONFIG_FILE="${SCRIPT_DIR}/.hushnoterc"
@@ -197,6 +197,7 @@ transcribe_meeting() {
     local model="$WHISPER_MODEL"
     local format="txt"
     local output=""
+    local progress=""
 
     while [[ $# -gt 0 ]]; do
         case $1 in
@@ -212,6 +213,10 @@ transcribe_meeting() {
                 output="$2"
                 shift 2
                 ;;
+            --progress)
+                progress="--progress"
+                shift
+                ;;
             *)
                 shift
                 ;;
@@ -226,7 +231,7 @@ transcribe_meeting() {
     log_info "Transcribing audio file: $audio_file"
     log_info "Using Whisper model: $model"
 
-    local cmd="\"$PYTHON\" \"${SCRIPT_DIR}/transcribe.py\" \"$audio_file\" -m $model -f $format"
+    local cmd="\"$PYTHON\" \"${SCRIPT_DIR}/transcribe.py\" \"$audio_file\" -m $model -f $format $progress"
     [ -n "$output" ] && cmd="$cmd -o \"$output\""
 
     eval $cmd
@@ -252,6 +257,7 @@ summarize_meeting() {
     local model="$OLLAMA_MODEL"
     local format="md"
     local output=""
+    local progress=""
 
     while [[ $# -gt 0 ]]; do
         case $1 in
@@ -267,6 +273,10 @@ summarize_meeting() {
                 output="$2"
                 shift 2
                 ;;
+            --progress)
+                progress="--progress"
+                shift
+                ;;
             *)
                 shift
                 ;;
@@ -281,7 +291,7 @@ summarize_meeting() {
     log_info "Summarizing transcription: $transcription_file"
     log_info "Using Ollama model: $model"
 
-    local cmd="\"$PYTHON\" \"${SCRIPT_DIR}/summarize.py\" \"$transcription_file\" -m $model -f $format"
+    local cmd="\"$PYTHON\" \"${SCRIPT_DIR}/summarize.py\" \"$transcription_file\" -m $model -f $format $progress"
     [ -n "$output" ] && cmd="$cmd -o \"$output\""
 
     eval $cmd
@@ -617,12 +627,17 @@ diarize_meeting() {
     shift
 
     local speakers=""
+    local progress=""
 
     while [[ $# -gt 0 ]]; do
         case $1 in
             -s|--speakers)
                 speakers="$2"
                 shift 2
+                ;;
+            --progress)
+                progress="--progress"
+                shift
                 ;;
             *)
                 shift
@@ -637,7 +652,7 @@ diarize_meeting() {
 
     log_info "Identifying speakers in: $audio_file"
 
-    local cmd="\"$PYTHON\" \"${SCRIPT_DIR}/diarize.py\" \"$audio_file\""
+    local cmd="\"$PYTHON\" \"${SCRIPT_DIR}/diarize.py\" \"$audio_file\" $progress"
     [ -n "$speakers" ] && cmd="$cmd -s $speakers"
 
     eval $cmd
